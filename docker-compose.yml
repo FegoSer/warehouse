@@ -1,0 +1,107 @@
+services:
+  db:
+    image: postgres:16-alpine
+    env_file: .env.docker
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U warehouse_user -d warehouse"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build: ./backend
+    env_file: .env.docker
+    ports:
+      - "8006:8006"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - static_files:/app/staticfiles
+      - media_files:/app/media
+    command: ["daphne", "-b", "0.0.0.0", "-p", "8006", "config.asgi:application"]
+
+  celery:
+    build: ./backend
+    env_file: .env.docker
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    entrypoint: []
+    command: celery -A config worker -l info
+
+  celery-beat:
+    build: ./backend
+    env_file: .env.docker
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    entrypoint: []
+    command: celery -A config beat -l info
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      - web
+    environment:
+      - VITE_API_URL=http://web:8006
+
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf
+      - static_files:/static
+      - media_files:/media
+    depends_on:
+      - web
+
+  db-backup:
+    image: postgres:16-alpine
+    environment:
+      - PGHOST=db
+      - PGUSER=${POSTGRES_USER:-warehouse_user}
+      - PGPASSWORD=${POSTGRES_PASSWORD:-ZkP85R=j}
+      - PGDATABASE=${POSTGRES_DB:-warehouse}
+    volumes:
+      - db_backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          pg_dump -Fc -f "/backups/warehouse_$$(date +%Y%m%d_%H%M%S).dump"
+          ls -1t /backups/warehouse_*.dump | tail -n +8 | xargs -r rm -f
+          sleep 86400
+        done
+
+volumes:
+  postgres_data:
+  static_files:
+  media_files:
+  db_backups:
